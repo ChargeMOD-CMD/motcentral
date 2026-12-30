@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Wrench } from "lucide-react";
-import { getDb, toPlainRows, type ServiceRecord } from "@/lib/db";
+import { getDb, type ServiceRecord } from "@/lib/db";
 import { SubpageHero } from "@/components/hero/SubpageHero";
 
 export const dynamic = "force-dynamic";
@@ -13,14 +13,10 @@ export const metadata: Metadata = {
     "Mechanical and diagnostic repair categories from MOT Central & Repairs: brakes, tyres, steering & suspension, engine diagnostics, electrical and exhaust systems.",
 };
 
-export default function RepairsPage() {
-  const db = getDb();
-  const repairs = toPlainRows<ServiceRecord>(
-    db
-      .prepare(
-        "SELECT * FROM services WHERE category = 'repairs' AND enabled = 1 ORDER BY sort_order ASC"
-      )
-      .all()
+export default async function RepairsPage() {
+  const db = await getDb();
+  const repairs = await db.query<ServiceRecord>(
+    "SELECT * FROM services WHERE category = 'repairs' AND enabled = 1 ORDER BY sort_order ASC"
   );
 
   return (

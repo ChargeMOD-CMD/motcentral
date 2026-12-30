@@ -13,8 +13,8 @@ export const metadata: Metadata = {
     "Contact MOT Central & Repairs online, view workshop opening hours, telephone, email, and directions once confirmed.",
 };
 
-export default function ContactPage() {
-  const config = getBusinessConfig();
+export default async function ContactPage() {
+  const config = await getBusinessConfig();
   const address = formatWorkshopAddress(config);
 
   return (

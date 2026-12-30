@@ -3,8 +3,8 @@ import { getBusinessConfig } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export default function robots(): MetadataRoute.Robots {
-  const config = getBusinessConfig();
+export default async function robots(): Promise<MetadataRoute.Robots> {
+  const config = await getBusinessConfig();
   const baseUrl = config.siteUrl.replace(/\/$/, "");
 
   return {

@@ -30,8 +30,8 @@ export const metadata: Metadata = {
     "Comprehensive UK MOT testing guidance aligned with GOV.UK regulations: when your first MOT is due, inspection areas, defects, partial retests, exemptions, and statutory maximum fees.",
 };
 
-export default function MotTestingPage() {
-  const config = getBusinessConfig();
+export default async function MotTestingPage() {
+  const config = await getBusinessConfig();
 
   const breadcrumbLd = {
     "@context": "https://schema.org",

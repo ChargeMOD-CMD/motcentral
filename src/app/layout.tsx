@@ -14,7 +14,7 @@ import { MotCentralAssistant } from "@/components/chat/MotCentralAssistant";
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
-  const config = getBusinessConfig();
+  const config = await getBusinessConfig();
   const baseUrl = config.siteUrl || "http://localhost:3000";
 
   return {
@@ -62,12 +62,12 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const config = getBusinessConfig();
+  const config = await getBusinessConfig();
 
   return (
     <html lang="en-GB">

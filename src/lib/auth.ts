@@ -20,17 +20,19 @@ export interface AuthenticatedAdmin {
 
 const SESSION_TTL_HOURS = 12;
 
-export function authenticateAdminCredentials(params: {
+export async function authenticateAdminCredentials(params: {
   email: string;
   password: string;
   totpCode?: string;
-}):
+}): Promise<
   | { ok: true; user: AdminUserRecord }
-  | { ok: false; reason: string; mfaRequired?: boolean } {
-  const db = getDb();
-  const user = db
-    .prepare("SELECT * FROM admin_users WHERE email = ?")
-    .get(params.email.toLowerCase()) as AdminUserRecord | undefined;
+  | { ok: false; reason: string; mfaRequired?: boolean }
+> {
+  const db = await getDb();
+  const user = await db.queryOne<AdminUserRecord>(
+    "SELECT * FROM admin_users WHERE email = $1",
+    [params.email.toLowerCase()]
+  );
 
   if (!user || !verifyPassword(params.password, user.password_hash)) {
     return { ok: false, reason: "Invalid email or password." };
@@ -57,34 +59,35 @@ export function authenticateAdminCredentials(params: {
   return { ok: true, user };
 }
 
-export function createAdminSession(params: {
+export async function createAdminSession(params: {
   userId: number;
   ipHash: string;
   userAgent: string;
-}): { cookieValue: string; expiresAtIso: string } {
-  const db = getDb();
+}): Promise<{ cookieValue: string; expiresAtIso: string }> {
+  const db = await getDb();
   const rawToken = createRawSessionToken();
   const tokenHash = sha256Hex(rawToken);
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_TTL_HOURS * 3600 * 1000);
   const expiresAtIso = expires.toISOString();
 
-  db.prepare(
+  await db.execute(
     `INSERT INTO admin_sessions (
       user_id, token_hash, expires_at, ip_hash, user_agent_summary, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(
-    params.userId,
-    tokenHash,
-    expiresAtIso,
-    params.ipHash,
-    params.userAgent.slice(0, 120),
-    now.toISOString()
+    ) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      params.userId,
+      tokenHash,
+      expiresAtIso,
+      params.ipHash,
+      params.userAgent.slice(0, 120),
+      now.toISOString(),
+    ]
   );
 
-  db.prepare("UPDATE admin_users SET last_login_at = ? WHERE id = ?").run(
-    now.toISOString(),
-    params.userId
+  await db.execute(
+    "UPDATE admin_users SET last_login_at = $1 WHERE id = $2",
+    [now.toISOString(), params.userId]
   );
 
   return {
@@ -93,32 +96,29 @@ export function createAdminSession(params: {
   };
 }
 
-export function verifyAdminSessionCookie(
+export async function verifyAdminSessionCookie(
   cookieVal: string | undefined
-): AuthenticatedAdmin | null {
+): Promise<AuthenticatedAdmin | null> {
   if (!cookieVal) return null;
   const rawToken = verifySignedSessionValue(cookieVal);
   if (!rawToken) return null;
 
   const tokenHash = sha256Hex(rawToken);
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT u.id, u.email, u.name, u.role, s.expires_at, s.revoked_at
-       FROM admin_sessions s
-       JOIN admin_users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`
-    )
-    .get(tokenHash) as
-    | {
-        id: number;
-        email: string;
-        name: string;
-        role: string;
-        expires_at: string;
-        revoked_at: string | null;
-      }
-    | undefined;
+  const db = await getDb();
+  const row = await db.queryOne<{
+    id: number;
+    email: string;
+    name: string;
+    role: string;
+    expires_at: string;
+    revoked_at: string | null;
+  }>(
+    `SELECT u.id, u.email, u.name, u.role, s.expires_at, s.revoked_at
+     FROM admin_sessions s
+     JOIN admin_users u ON u.id = s.user_id
+     WHERE s.token_hash = $1`,
+    [tokenHash]
+  );
 
   if (!row || row.revoked_at) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) return null;
@@ -131,7 +131,9 @@ export function verifyAdminSessionCookie(
   };
 }
 
-export function getAdminFromRequest(req: NextRequest): AuthenticatedAdmin | null {
+export async function getAdminFromRequest(
+  req: NextRequest
+): Promise<AuthenticatedAdmin | null> {
   const cookieVal = req.cookies.get(ADMIN_SESSION_COOKIE_NAME)?.value;
   return verifyAdminSessionCookie(cookieVal);
 }
@@ -142,13 +144,16 @@ export async function getAdminFromServerCookies(): Promise<AuthenticatedAdmin | 
   return verifyAdminSessionCookie(cookieVal);
 }
 
-export function revokeAdminSession(cookieVal: string | undefined): void {
+export async function revokeAdminSession(
+  cookieVal: string | undefined
+): Promise<void> {
   if (!cookieVal) return;
   const rawToken = verifySignedSessionValue(cookieVal);
   if (!rawToken) return;
   const tokenHash = sha256Hex(rawToken);
-  const db = getDb();
-  db.prepare(
-    "UPDATE admin_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL"
-  ).run(new Date().toISOString(), tokenHash);
+  const db = await getDb();
+  await db.execute(
+    "UPDATE admin_sessions SET revoked_at = $1 WHERE token_hash = $2 AND revoked_at IS NULL",
+    [new Date().toISOString(), tokenHash]
+  );
 }

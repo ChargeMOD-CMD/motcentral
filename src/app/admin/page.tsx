@@ -17,7 +17,7 @@ export default async function AdminPage() {
     redirect("/admin/login");
   }
 
-  const config = getBusinessConfig();
+  const config = await getBusinessConfig();
 
   return (
     <AdminDashboardClient

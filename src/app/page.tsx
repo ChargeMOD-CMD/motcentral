@@ -2,7 +2,6 @@ import React from "react";
 import {
   getBusinessConfig,
   getDb,
-  toPlainRows,
   type FaqRecord,
   type ServiceRecord,
 } from "@/lib/db";
@@ -14,33 +13,27 @@ import { formatWorkshopAddress } from "@/config/business";
 
 export const dynamic = "force-dynamic";
 
-export default function HomePage() {
-  const db = getDb();
-  const config = getBusinessConfig();
-
-  const services = toPlainRows<ServiceRecord>(
-    db
-      .prepare("SELECT * FROM services WHERE enabled = 1 ORDER BY sort_order ASC")
-      .all()
-  );
-
-  const faqs = toPlainRows<
-    Pick<
-      FaqRecord,
-      | "id"
-      | "category"
-      | "question"
-      | "answer"
-      | "official_link_label"
-      | "official_link_url"
-    >
-  >(
-    db
-      .prepare(
-        "SELECT id, category, question, answer, official_link_label, official_link_url FROM faqs WHERE published = 1 ORDER BY sort_order ASC"
-      )
-      .all()
-  );
+export default async function HomePage() {
+  const db = await getDb();
+  const [config, services, faqs] = await Promise.all([
+    getBusinessConfig(),
+    db.query<ServiceRecord>(
+      "SELECT * FROM services WHERE enabled = 1 ORDER BY sort_order ASC"
+    ),
+    db.query<
+      Pick<
+        FaqRecord,
+        | "id"
+        | "category"
+        | "question"
+        | "answer"
+        | "official_link_label"
+        | "official_link_url"
+      >
+    >(
+      "SELECT id, category, question, answer, official_link_label, official_link_url FROM faqs WHERE published = 1 ORDER BY sort_order ASC"
+    ),
+  ]);
 
   const verifiedAddress = formatWorkshopAddress(config);
 

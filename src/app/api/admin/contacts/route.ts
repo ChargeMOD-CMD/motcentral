@@ -4,15 +4,15 @@ import { getDb, type ContactEnquiryRecord } from "@/lib/db";
 import { safeApiError } from "@/lib/security";
 
 export async function GET(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) {
     return safeApiError("Authentication required.", 401);
   }
 
-  const db = getDb();
-  const rows = db
-    .prepare("SELECT * FROM contact_enquiries ORDER BY created_at DESC LIMIT 200")
-    .all() as unknown as ContactEnquiryRecord[];
+  const db = await getDb();
+  const rows = await db.query<ContactEnquiryRecord>(
+    "SELECT * FROM contact_enquiries ORDER BY created_at DESC LIMIT 200"
+  );
 
   return NextResponse.json({ contacts: rows });
 }

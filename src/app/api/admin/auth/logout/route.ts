@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   }
 
   const cookieVal = req.cookies.get(ADMIN_SESSION_COOKIE_NAME)?.value;
-  revokeAdminSession(cookieVal);
+  await revokeAdminSession(cookieVal);
 
   const response = NextResponse.json({ ok: true });
   response.cookies.set({

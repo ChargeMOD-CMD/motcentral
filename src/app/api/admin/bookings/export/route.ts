@@ -10,15 +10,15 @@ import { sanitizeCsvCell } from "@/lib/validation";
 
 export async function GET(req: NextRequest) {
   const correlationId = generateCorrelationId();
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) {
     return safeApiError("Authentication required.", 401, correlationId);
   }
 
-  const db = getDb();
-  const rows = db
-    .prepare("SELECT * FROM bookings ORDER BY created_at DESC LIMIT 1000")
-    .all() as unknown as BookingRecord[];
+  const db = await getDb();
+  const rows = await db.query<BookingRecord>(
+    "SELECT * FROM bookings ORDER BY created_at DESC LIMIT 1000"
+  );
 
   const headers = [
     "Reference",
@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
     ),
   ];
 
-  logSecurityEvent({
+  await logSecurityEvent({
     eventType: "admin_bookings_exported",
     severity: "info",
     route: "/api/admin/bookings/export",

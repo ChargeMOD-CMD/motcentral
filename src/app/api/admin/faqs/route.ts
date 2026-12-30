@@ -20,17 +20,17 @@ const patchFaqSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
-  const db = getDb();
-  const faqs = db
-    .prepare("SELECT * FROM faqs ORDER BY sort_order ASC, id ASC")
-    .all() as unknown as FaqRecord[];
+  const db = await getDb();
+  const faqs = await db.query<FaqRecord>(
+    "SELECT * FROM faqs ORDER BY sort_order ASC, id ASC"
+  );
   return NextResponse.json({ faqs });
 }
 
 export async function POST(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -46,38 +46,34 @@ export async function POST(req: NextRequest) {
     return safeApiError("Provide a valid category, question, and answer.", 400);
   }
 
-  const db = getDb();
-  const maxOrder = (
-    db.prepare("SELECT COALESCE(MAX(sort_order), 0) as m FROM faqs").get() as {
-      m: number;
-    }
-  ).m;
+  const db = await getDb();
+  const maxRow = await db.queryOne<{ m: number | string }>(
+    "SELECT COALESCE(MAX(sort_order), 0) as m FROM faqs"
+  );
+  const maxOrder = Number(maxRow?.m ?? 0);
 
-  const result = db
-    .prepare(
-      `INSERT INTO faqs (
-        category, question, answer, official_link_label, official_link_url,
-        sort_order, published, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
-    )
-    .run(
+  const result = await db.execute(
+    `INSERT INTO faqs (
+      category, question, answer, official_link_label, official_link_url,
+      sort_order, published, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, 1, $7)
+    RETURNING *`,
+    [
       parsed.data.category,
       parsed.data.question,
       parsed.data.answer,
       parsed.data.officialLinkLabel || null,
       parsed.data.officialLinkUrl || null,
       maxOrder + 1,
-      new Date().toISOString()
-    );
+      new Date().toISOString(),
+    ]
+  );
 
-  const created = db
-    .prepare("SELECT * FROM faqs WHERE id = ?")
-    .get(Number(result.lastInsertRowid));
-  return NextResponse.json({ faq: created }, { status: 201 });
+  return NextResponse.json({ faq: result.rows[0] }, { status: 201 });
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -91,34 +87,33 @@ export async function PATCH(req: NextRequest) {
   const parsed = patchFaqSchema.safeParse(body);
   if (!parsed.success) return safeApiError("Invalid FAQ update.", 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM faqs WHERE id = ?")
-    .get(parsed.data.id) as unknown as FaqRecord | undefined;
+  const db = await getDb();
+  const existing = await db.queryOne<FaqRecord>(
+    "SELECT * FROM faqs WHERE id = $1",
+    [parsed.data.id]
+  );
   if (!existing) return safeApiError("FAQ not found.", 404);
 
-  db.prepare(
-    `UPDATE faqs SET published = ?, question = ?, answer = ?, updated_at = ? WHERE id = ?`
-  ).run(
-    parsed.data.published !== undefined
-      ? parsed.data.published
-        ? 1
-        : 0
-      : existing.published,
-    parsed.data.question ?? existing.question,
-    parsed.data.answer ?? existing.answer,
-    new Date().toISOString(),
-    parsed.data.id
+  const updated = await db.execute(
+    `UPDATE faqs SET published = $1, question = $2, answer = $3, updated_at = $4 WHERE id = $5 RETURNING *`,
+    [
+      parsed.data.published !== undefined
+        ? parsed.data.published
+          ? 1
+          : 0
+        : existing.published,
+      parsed.data.question ?? existing.question,
+      parsed.data.answer ?? existing.answer,
+      new Date().toISOString(),
+      parsed.data.id,
+    ]
   );
 
-  const updated = db
-    .prepare("SELECT * FROM faqs WHERE id = ?")
-    .get(parsed.data.id);
-  return NextResponse.json({ faq: updated });
+  return NextResponse.json({ faq: updated.rows[0] });
 }
 
 export async function DELETE(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -127,7 +122,7 @@ export async function DELETE(req: NextRequest) {
     return safeApiError("Provide a valid FAQ id.", 400);
   }
 
-  const db = getDb();
-  db.prepare("DELETE FROM faqs WHERE id = ?").run(id);
+  const db = await getDb();
+  await db.execute("DELETE FROM faqs WHERE id = $1", [id]);
   return NextResponse.json({ deleted: true });
 }

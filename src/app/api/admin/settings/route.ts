@@ -46,21 +46,20 @@ const settingsUpdateSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
 
-  const config = getBusinessConfig();
-  const db = getDb();
-  const events = db
-    .prepare("SELECT * FROM security_events ORDER BY id DESC LIMIT 40")
-    .all() as unknown as SecurityEventRecord[];
+  const [config, db] = await Promise.all([getBusinessConfig(), getDb()]);
+  const events = await db.query<SecurityEventRecord>(
+    "SELECT * FROM security_events ORDER BY id DESC LIMIT 40"
+  );
 
   return NextResponse.json({ config, securityEvents: events });
 }
 
 export async function PATCH(req: NextRequest) {
   const correlationId = generateCorrelationId();
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401, correlationId);
   if (!validateSameOrigin(req)) return safeApiError("Invalid origin.", 403, correlationId);
 
@@ -77,7 +76,7 @@ export async function PATCH(req: NextRequest) {
   }
 
   const d = parsed.data;
-  const current = getBusinessConfig();
+  const current = await getBusinessConfig();
 
   const updated = {
     ...current,
@@ -134,9 +133,9 @@ export async function PATCH(req: NextRequest) {
     },
   };
 
-  saveBusinessConfig(updated);
+  await saveBusinessConfig(updated);
 
-  logSecurityEvent({
+  await logSecurityEvent({
     eventType: "admin_settings_updated",
     severity: "info",
     route: "/api/admin/settings",

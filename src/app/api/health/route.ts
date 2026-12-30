@@ -3,9 +3,9 @@ import { getBusinessConfig, getDb } from "@/lib/db";
 
 export async function GET() {
   try {
-    const db = getDb();
-    db.prepare("SELECT 1").get();
-    const cfg = getBusinessConfig();
+    const db = await getDb();
+    await db.queryOne("SELECT 1 AS ok");
+    const cfg = await getBusinessConfig();
     return NextResponse.json({
       status: "ok",
       service: "mot-central-and-repairs",

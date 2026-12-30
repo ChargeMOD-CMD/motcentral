@@ -9,12 +9,23 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 const FALLBACK_DEV_SECRET = "dev-ephemeral-mot-central-secret-not-for-prod";
+let ephemeralProdSecret: string | null = null;
+let warnedMissingSecret = false;
 
 function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
   if (secret && secret.length >= 24) return secret;
   if (process.env.NODE_ENV === "production") {
-    throw new Error("SESSION_SECRET must be set (>= 24 chars) in production.");
+    if (!ephemeralProdSecret) {
+      ephemeralProdSecret = randomBytes(32).toString("hex");
+    }
+    if (!warnedMissingSecret) {
+      warnedMissingSecret = true;
+      console.warn(
+        "SESSION_SECRET is not set (>= 24 chars); using an ephemeral per-instance runtime secret."
+      );
+    }
+    return ephemeralProdSecret;
   }
   return FALLBACK_DEV_SECRET;
 }
@@ -162,7 +173,7 @@ export function checkRateLimit(
  */
 export function validateSameOrigin(req: NextRequest): boolean {
   const origin = req.headers.get("origin");
-  const host = req.headers.get("host");
+  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
   if (!origin) {
     // Non-browser API clients without Origin must still match sec-fetch-site if present
     const fetchSite = req.headers.get("sec-fetch-site");
@@ -174,7 +185,13 @@ export function validateSameOrigin(req: NextRequest): boolean {
   try {
     const originUrl = new URL(origin);
     if (host && originUrl.host === host) return true;
-    const configured = process.env.NEXT_PUBLIC_SITE_URL;
+    const configured =
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+        : process.env.VERCEL_URL
+          ? `https://${process.env.VERCEL_URL}`
+          : undefined);
     if (configured) {
       const cfgUrl = new URL(configured);
       if (originUrl.host === cfgUrl.host) return true;

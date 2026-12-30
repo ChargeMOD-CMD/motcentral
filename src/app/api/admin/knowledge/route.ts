@@ -19,18 +19,18 @@ const patchKnowledgeSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
 
-  const db = getDb();
-  const entries = db
-    .prepare("SELECT * FROM knowledge_entries ORDER BY id ASC")
-    .all() as unknown as KnowledgeEntryRecord[];
+  const db = await getDb();
+  const entries = await db.query<KnowledgeEntryRecord>(
+    "SELECT * FROM knowledge_entries ORDER BY id ASC"
+  );
   return NextResponse.json({ entries });
 }
 
 export async function POST(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -46,30 +46,27 @@ export async function POST(req: NextRequest) {
     return safeApiError("Provide valid knowledge entry fields.", 400);
   }
 
-  const db = getDb();
-  const res = db
-    .prepare(
-      `INSERT INTO knowledge_entries (
-        title, category, content, source_type, source_url, enabled, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 1, ?)`
-    )
-    .run(
+  const db = await getDb();
+  const res = await db.execute(
+    `INSERT INTO knowledge_entries (
+      title, category, content, source_type, source_url, enabled, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, 1, $6)
+    RETURNING *`,
+    [
       parsed.data.title,
       parsed.data.category,
       parsed.data.content,
       parsed.data.sourceType,
       parsed.data.sourceUrl || null,
-      new Date().toISOString()
-    );
+      new Date().toISOString(),
+    ]
+  );
 
-  const created = db
-    .prepare("SELECT * FROM knowledge_entries WHERE id = ?")
-    .get(Number(res.lastInsertRowid));
-  return NextResponse.json({ entry: created }, { status: 201 });
+  return NextResponse.json({ entry: res.rows[0] }, { status: 201 });
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -83,33 +80,32 @@ export async function PATCH(req: NextRequest) {
   const parsed = patchKnowledgeSchema.safeParse(body);
   if (!parsed.success) return safeApiError("Invalid update payload.", 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM knowledge_entries WHERE id = ?")
-    .get(parsed.data.id) as unknown as KnowledgeEntryRecord | undefined;
+  const db = await getDb();
+  const existing = await db.queryOne<KnowledgeEntryRecord>(
+    "SELECT * FROM knowledge_entries WHERE id = $1",
+    [parsed.data.id]
+  );
   if (!existing) return safeApiError("Entry not found.", 404);
 
-  db.prepare(
-    `UPDATE knowledge_entries SET enabled = ?, content = ?, updated_at = ? WHERE id = ?`
-  ).run(
-    parsed.data.enabled !== undefined
-      ? parsed.data.enabled
-        ? 1
-        : 0
-      : existing.enabled,
-    parsed.data.content ?? existing.content,
-    new Date().toISOString(),
-    parsed.data.id
+  const updated = await db.execute(
+    `UPDATE knowledge_entries SET enabled = $1, content = $2, updated_at = $3 WHERE id = $4 RETURNING *`,
+    [
+      parsed.data.enabled !== undefined
+        ? parsed.data.enabled
+          ? 1
+          : 0
+        : existing.enabled,
+      parsed.data.content ?? existing.content,
+      new Date().toISOString(),
+      parsed.data.id,
+    ]
   );
 
-  const updated = db
-    .prepare("SELECT * FROM knowledge_entries WHERE id = ?")
-    .get(parsed.data.id);
-  return NextResponse.json({ entry: updated });
+  return NextResponse.json({ entry: updated.rows[0] });
 }
 
 export async function DELETE(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -118,7 +114,7 @@ export async function DELETE(req: NextRequest) {
     return safeApiError("Invalid entry ID.", 400);
   }
 
-  const db = getDb();
-  db.prepare("DELETE FROM knowledge_entries WHERE id = ?").run(id);
+  const db = await getDb();
+  await db.execute("DELETE FROM knowledge_entries WHERE id = $1", [id]);
   return NextResponse.json({ deleted: true });
 }

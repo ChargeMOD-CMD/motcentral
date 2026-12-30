@@ -108,26 +108,22 @@ function buildBusinessFactChunks(cfg: BusinessConfig): RetrievedChunk[] {
   ];
 }
 
-export function retrieveGroundedContext(query: string): {
+export async function retrieveGroundedContext(query: string): Promise<{
   chunks: RetrievedChunk[];
   config: BusinessConfig;
-} {
-  const db = getDb();
-  const config = getBusinessConfig();
+}> {
+  const db = await getDb();
+  const config = await getBusinessConfig();
   const queryTokens = tokenize(query);
   const queryLower = query.toLowerCase();
 
-  const kbRows = db
-    .prepare("SELECT * FROM knowledge_entries WHERE enabled = 1")
-    .all() as unknown as KnowledgeEntryRecord[];
-
-  const faqRows = db
-    .prepare("SELECT * FROM faqs WHERE published = 1")
-    .all() as unknown as FaqRecord[];
-
-  const serviceRows = db
-    .prepare("SELECT * FROM services WHERE enabled = 1")
-    .all() as unknown as ServiceRecord[];
+  const [kbRows, faqRows, serviceRows] = await Promise.all([
+    db.query<KnowledgeEntryRecord>(
+      "SELECT * FROM knowledge_entries WHERE enabled = 1"
+    ),
+    db.query<FaqRecord>("SELECT * FROM faqs WHERE published = 1"),
+    db.query<ServiceRecord>("SELECT * FROM services WHERE enabled = 1"),
+  ]);
 
   const candidates: RetrievedChunk[] = [
     ...buildBusinessFactChunks(config),
@@ -211,7 +207,7 @@ export async function generateGroundedChatReply(params: {
   message: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
 }): Promise<ChatResponsePayload> {
-  const { chunks, config } = retrieveGroundedContext(params.message);
+  const { chunks, config } = await retrieveGroundedContext(params.message);
 
   const citationsMap = new Map<string, string>();
   for (const c of chunks) {

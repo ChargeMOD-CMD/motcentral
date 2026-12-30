@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   // Strict brute-force rate limit: 6 attempts per 15 minutes per IP bucket
   const limit = checkRateLimit(req, "admin_login", 6, 15 * 60_000);
   if (!limit.allowed) {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "admin_login_rate_limited",
       severity: "high",
       route: "/api/admin/auth/login",
@@ -54,9 +54,9 @@ export async function POST(req: NextRequest) {
     return safeApiError("Enter a valid email and password.", 400, correlationId);
   }
 
-  const auth = authenticateAdminCredentials(parsed.data);
+  const auth = await authenticateAdminCredentials(parsed.data);
   if (!auth.ok) {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "admin_login_failed",
       severity: "warn",
       route: "/api/admin/auth/login",
@@ -72,13 +72,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const session = createAdminSession({
+  const session = await createAdminSession({
     userId: auth.user.id,
     ipHash,
     userAgent: req.headers.get("user-agent") || "unknown",
   });
 
-  logSecurityEvent({
+  await logSecurityEvent({
     eventType: "admin_login_success",
     severity: "info",
     route: "/api/admin/auth/login",

@@ -65,24 +65,25 @@ export async function POST(req: NextRequest) {
     .toUpperCase()}`;
 
   try {
-    const db = getDb();
-    db.prepare(
+    const db = await getDb();
+    await db.execute(
       `INSERT INTO contact_enquiries (
         reference_number, full_name, email, phone, vrm, subject, message,
         privacy_accepted, marketing_opt_in, status, internal_notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', '', ?, ?)`
-    ).run(
-      ref,
-      data.fullName,
-      data.email.toLowerCase(),
-      data.phone,
-      data.vrm ? normalizeUkVrm(data.vrm) : "",
-      data.subject,
-      data.message,
-      data.privacyAccepted ? 1 : 0,
-      data.marketingOptIn ? 1 : 0,
-      now,
-      now
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'New', '', $10, $11)`,
+      [
+        ref,
+        data.fullName,
+        data.email.toLowerCase(),
+        data.phone,
+        data.vrm ? normalizeUkVrm(data.vrm) : "",
+        data.subject,
+        data.message,
+        data.privacyAccepted ? 1 : 0,
+        data.marketingOptIn ? 1 : 0,
+        now,
+        now,
+      ]
     );
 
     const mailResult = await sendContactNotificationEmail({
@@ -100,7 +101,7 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "contact_db_error",
       severity: "high",
       route: "/api/contact",

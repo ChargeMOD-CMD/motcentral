@@ -11,8 +11,8 @@ export const metadata: Metadata = {
     "Website usage terms, estimate policies, and UK regulatory disclaimers for MOT Central & Repairs.",
 };
 
-export default function TermsPage() {
-  const config = getBusinessConfig();
+export default async function TermsPage() {
+  const config = await getBusinessConfig();
 
   return (
     <div className="bg-white">

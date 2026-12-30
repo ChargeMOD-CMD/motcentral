@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
   const ipHash = getClientIpHash(req);
 
   if (!validateSameOrigin(req)) {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "csrf_origin_mismatch",
       severity: "warn",
       route: "/api/bookings",
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
 
   const limit = checkRateLimit(req, "bookings_post", 8, 10 * 60_000);
   if (!limit.allowed) {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "rate_limit_exceeded",
       severity: "warn",
       route: "/api/bookings",
@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
     "website" in body &&
     String((body as { website?: unknown }).website ?? "").length > 0
   ) {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "honeypot_triggered",
       severity: "info",
       route: "/api/bookings",
@@ -96,8 +96,7 @@ export async function POST(req: NextRequest) {
 
   const data = parsed.data;
   const normalizedVrm = normalizeUkVrm(data.vrm);
-  const config = getBusinessConfig();
-  const db = getDb();
+  const [config, db] = await Promise.all([getBusinessConfig(), getDb()]);
 
   // Duplicate submission protection within 15 minutes
   const payloadHash = sha256Hex(
@@ -113,16 +112,17 @@ export async function POST(req: NextRequest) {
   );
 
   const fifteenMinsAgo = new Date(Date.now() - 15 * 60_000).toISOString();
-  const duplicate = db
-    .prepare(
-      `SELECT reference_number, status, created_at
-       FROM bookings
-       WHERE payload_hash = ? AND created_at >= ?
-       ORDER BY id DESC LIMIT 1`
-    )
-    .get(payloadHash, fifteenMinsAgo) as
-    | { reference_number: string; status: string; created_at: string }
-    | undefined;
+  const duplicate = await db.queryOne<{
+    reference_number: string;
+    status: string;
+    created_at: string;
+  }>(
+    `SELECT reference_number, status, created_at
+     FROM bookings
+     WHERE payload_hash = $1 AND created_at >= $2
+     ORDER BY id DESC LIMIT 1`,
+    [payloadHash, fifteenMinsAgo]
+  );
 
   if (duplicate) {
     return NextResponse.json(
@@ -143,7 +143,7 @@ export async function POST(req: NextRequest) {
   const initialStatus = "Pending Confirmation";
 
   try {
-    db.prepare(
+    await db.execute(
       `INSERT INTO bookings (
         reference_number, service_type, service_subtype, vrm,
         vehicle_make, vehicle_model, vehicle_year, fuel_type, mileage,
@@ -151,32 +151,33 @@ export async function POST(req: NextRequest) {
         availability_mode, customer_name, customer_email, customer_phone,
         customer_notes, privacy_accepted, marketing_opt_in, status,
         internal_notes, payload_hash, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`
-    ).run(
-      referenceNumber,
-      data.serviceType,
-      data.serviceSubtype,
-      normalizedVrm,
-      data.vehicleMake,
-      data.vehicleModel,
-      data.vehicleYear,
-      data.fuelType,
-      data.mileage,
-      data.issueDescription,
-      data.additionalNotes,
-      data.preferredDate,
-      data.preferredTimeWindow,
-      config.availability.mode,
-      data.customerName,
-      data.customerEmail.toLowerCase(),
-      data.customerPhone,
-      data.customerNotes,
-      data.privacyAccepted ? 1 : 0,
-      data.marketingOptIn ? 1 : 0,
-      initialStatus,
-      payloadHash,
-      now,
-      now
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, '', $22, $23, $24)`,
+      [
+        referenceNumber,
+        data.serviceType,
+        data.serviceSubtype,
+        normalizedVrm,
+        data.vehicleMake,
+        data.vehicleModel,
+        data.vehicleYear,
+        data.fuelType,
+        data.mileage,
+        data.issueDescription,
+        data.additionalNotes,
+        data.preferredDate,
+        data.preferredTimeWindow,
+        config.availability.mode,
+        data.customerName,
+        data.customerEmail.toLowerCase(),
+        data.customerPhone,
+        data.customerNotes,
+        data.privacyAccepted ? 1 : 0,
+        data.marketingOptIn ? 1 : 0,
+        initialStatus,
+        payloadHash,
+        now,
+        now,
+      ]
     );
 
     const emailResult = await sendBookingConfirmationEmail({
@@ -211,7 +212,7 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "booking_db_error",
       severity: "high",
       route: "/api/bookings",

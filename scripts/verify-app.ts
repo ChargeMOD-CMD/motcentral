@@ -74,16 +74,18 @@ async function runUnitChecks() {
   });
   assert.equal(badNoPrivacy.success, false);
 
-  console.log("5. Verifying SQLite schema, seeded services, FAQs & business config honesty...");
-  const db = getDb();
-  const cfg = getBusinessConfig();
+  console.log("5. Verifying database schema, seeded services, FAQs & business config honesty...");
+  const db = await getDb();
+  const cfg = await getBusinessConfig();
   assert.equal(cfg.tradingName, "MOT Central & Repairs");
   assert.equal(cfg.dvsa.isApprovedStation, false);
   assert.equal(cfg.dvsa.motOwnerPriceClass4, null);
   assert.equal(cfg.integrations.reviews.enabled, false);
 
-  const svcCount = (db.prepare("SELECT COUNT(*) as c FROM services").get() as { c: number }).c;
-  const faqCount = (db.prepare("SELECT COUNT(*) as c FROM faqs").get() as { c: number }).c;
+  const svcRow = await db.queryOne<{ c: number | string }>("SELECT COUNT(*) as c FROM services");
+  const faqRow = await db.queryOne<{ c: number | string }>("SELECT COUNT(*) as c FROM faqs");
+  const svcCount = Number(svcRow?.c ?? 0);
+  const faqCount = Number(faqRow?.c ?? 0);
   assert.ok(svcCount >= 10, "Expected seeded servicing & repair services");
   assert.ok(faqCount >= 10, "Expected seeded UK MOT & workshop FAQs");
 
@@ -258,10 +260,10 @@ async function runLiveHttpChecks(baseUrl: string) {
   assert.ok(csvText.includes(b1Json.referenceNumber));
 
   // Clean synthetic booking row so production DB stays clean
-  const db = getDb();
-  db.prepare("DELETE FROM bookings WHERE reference_number = ?").run(
-    b1Json.referenceNumber
-  );
+  const db = await getDb();
+  await db.execute("DELETE FROM bookings WHERE reference_number = $1", [
+    b1Json.referenceNumber,
+  ]);
   console.log("   All live HTTP & Admin verification assertions passed!");
 }
 

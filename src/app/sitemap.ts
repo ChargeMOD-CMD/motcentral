@@ -3,8 +3,8 @@ import { getBusinessConfig } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export default function sitemap(): MetadataRoute.Sitemap {
-  const config = getBusinessConfig();
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const config = await getBusinessConfig();
   const baseUrl = config.siteUrl.replace(/\/$/, "");
   const now = new Date();
 

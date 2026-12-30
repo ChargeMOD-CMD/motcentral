@@ -93,10 +93,25 @@ export interface BusinessConfig {
   };
 }
 
+function resolveSiteUrl(): string {
+  const raw =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : process.env.VERCEL_URL
+        ? `https://${process.env.VERCEL_URL}`
+        : "http://localhost:3000");
+  try {
+    return new URL(raw).toString().replace(/\/$/, "");
+  } catch {
+    return "http://localhost:3000";
+  }
+}
+
 export const defaultBusinessConfig: BusinessConfig = {
   tradingName: "MOT Central & Repairs",
   tagline: "MOT Testing & Vehicle Repairs, Made Simple.",
-  siteUrl: process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000",
+  siteUrl: resolveSiteUrl(),
   jurisdiction:
     process.env.BUSINESS_JURISDICTION === "NI" ? "NI" : "GB",
   legalEntity: {

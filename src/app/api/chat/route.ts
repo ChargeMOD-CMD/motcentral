@@ -49,10 +49,10 @@ export async function POST(req: NextRequest) {
 
   const { message, history, sessionId } = parsed.data;
   const sessionHash = sha256Hex(sessionId || ipHash).slice(0, 20);
-  const db = getDb();
+  const db = await getDb();
 
   if (detectPromptInjection(message)) {
-    logSecurityEvent({
+    await logSecurityEvent({
       eventType: "chat_prompt_injection_blocked",
       severity: "warn",
       route: "/api/chat",
@@ -60,10 +60,11 @@ export async function POST(req: NextRequest) {
       summary: "Blocked suspected prompt-injection or instruction-exfiltration input",
       correlationId,
     });
-    db.prepare(
+    await db.execute(
       `INSERT INTO chat_audit_logs (session_hash, mode, blocked_injection, message_length, created_at)
-       VALUES (?, 'blocked', 1, ?, ?)`
-    ).run(sessionHash, message.length, new Date().toISOString());
+       VALUES ($1, 'blocked', 1, $2, $3)`,
+      [sessionHash, message.length, new Date().toISOString()]
+    );
 
     return NextResponse.json({
       reply:
@@ -80,10 +81,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const response = await generateGroundedChatReply({ message, history });
-    db.prepare(
+    await db.execute(
       `INSERT INTO chat_audit_logs (session_hash, mode, blocked_injection, message_length, created_at)
-       VALUES (?, ?, 0, ?, ?)`
-    ).run(sessionHash, response.mode, message.length, new Date().toISOString());
+       VALUES ($1, $2, 0, $3, $4)`,
+      [sessionHash, response.mode, message.length, new Date().toISOString()]
+    );
 
     return NextResponse.json(response);
   } catch {

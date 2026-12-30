@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
     return safeApiError("Provide a valid YYYY-MM-DD date.", 400);
   }
 
-  const config = getBusinessConfig();
+  const config = await getBusinessConfig();
   const adapter = getAvailabilityAdapter(config);
   const result = await adapter.getAvailability(date, serviceType);
   return NextResponse.json(result);

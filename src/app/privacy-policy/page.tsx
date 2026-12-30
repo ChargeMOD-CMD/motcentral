@@ -12,8 +12,8 @@ export const metadata: Metadata = {
     "How MOT Central & Repairs collects, uses, retains, and protects personal data under UK GDPR and the Data Protection Act 2018.",
 };
 
-export default function PrivacyPolicyPage() {
-  const config = getBusinessConfig();
+export default async function PrivacyPolicyPage() {
+  const config = await getBusinessConfig();
   const address = formatWorkshopAddress(config);
 
   return (

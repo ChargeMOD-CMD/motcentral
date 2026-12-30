@@ -12,18 +12,18 @@ const servicePatchSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
 
-  const db = getDb();
-  const services = db
-    .prepare("SELECT * FROM services ORDER BY sort_order ASC")
-    .all() as unknown as ServiceRecord[];
+  const db = await getDb();
+  const services = await db.query<ServiceRecord>(
+    "SELECT * FROM services ORDER BY sort_order ASC"
+  );
   return NextResponse.json({ services });
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) return safeApiError("Authentication required.", 401);
   if (!validateSameOrigin(req)) return safeApiError("Invalid request origin.", 403);
 
@@ -39,26 +39,26 @@ export async function PATCH(req: NextRequest) {
     return safeApiError("Invalid service update payload.", 400);
   }
 
-  const db = getDb();
-  const row = db
-    .prepare("SELECT * FROM services WHERE id = ?")
-    .get(parsed.data.id) as unknown as ServiceRecord | undefined;
+  const db = await getDb();
+  const row = await db.queryOne<ServiceRecord>(
+    "SELECT * FROM services WHERE id = $1",
+    [parsed.data.id]
+  );
   if (!row) return safeApiError("Service not found.", 404);
 
-  db.prepare(
+  const updated = await db.execute(
     `UPDATE services
-     SET enabled = ?, price_display = ?, short_description = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : row.enabled,
-    parsed.data.priceDisplay ?? row.price_display,
-    parsed.data.shortDescription ?? row.short_description,
-    new Date().toISOString(),
-    parsed.data.id
+     SET enabled = $1, price_display = $2, short_description = $3, updated_at = $4
+     WHERE id = $5
+     RETURNING *`,
+    [
+      parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : row.enabled,
+      parsed.data.priceDisplay ?? row.price_display,
+      parsed.data.shortDescription ?? row.short_description,
+      new Date().toISOString(),
+      parsed.data.id,
+    ]
   );
 
-  const updated = db
-    .prepare("SELECT * FROM services WHERE id = ?")
-    .get(parsed.data.id);
-  return NextResponse.json({ service: updated });
+  return NextResponse.json({ service: updated.rows[0] });
 }

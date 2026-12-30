@@ -1,34 +1,14 @@
-import { mkdirSync } from "node:fs";
+import { accessSync, constants, mkdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from "node:sqlite";
+import { neon } from "@neondatabase/serverless";
 import {
   defaultBusinessConfig,
   type BusinessConfig,
 } from "@/config/business";
 import { GOV_UK_LINKS } from "@/data/motGuidance";
 import { hashPassword } from "@/lib/security";
-
-/**
- * Load Node's built-in `node:sqlite` via `process.getBuiltinModule` so both
- * Turbopack (`next dev`) and Webpack (`next build`) resolve it natively at
- * runtime without static CommonJS external resolution errors.
- */
-function loadSqlite(): typeof import("node:sqlite") {
-  if (typeof process.getBuiltinModule !== "function") {
-    throw new Error(
-      "process.getBuiltinModule is unavailable; Node.js 22.5+ is required for node:sqlite."
-    );
-  }
-  const sqlite = process.getBuiltinModule("node:sqlite");
-  if (!sqlite) {
-    throw new Error(
-      "Built-in module 'node:sqlite' could not be loaded. Ensure Node.js 22.5+ (or 24+) is active."
-    );
-  }
-  return sqlite;
-}
-
-let dbInstance: DatabaseSyncType | null = null;
 
 export interface ServiceRecord {
   id: number;
@@ -139,21 +119,355 @@ export interface SecurityEventRecord {
   created_at: string;
 }
 
-export function getDb(): DatabaseSyncType {
-  if (dbInstance) return dbInstance;
+export interface ExecuteResult {
+  rowCount: number;
+  rows: Array<Record<string, unknown>>;
+}
 
-  const dbPath = path.resolve(
-    process.cwd(),
-    process.env.SQLITE_DB_PATH || "./data/motcentral.db"
+export interface AppDatabase {
+  dialect: "postgres" | "sqlite";
+  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  queryOne<T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[]
+  ): Promise<T | undefined>;
+  execute(sql: string, params?: unknown[]): Promise<ExecuteResult>;
+}
+
+let dbClientPromise: Promise<AppDatabase> | null = null;
+let cachedConfig: BusinessConfig | null = null;
+let cachedConfigAt = 0;
+const CONFIG_CACHE_TTL_MS = 2_500;
+
+function getPostgresConnectionUrl(): string | null {
+  const candidate =
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.NEON_DATABASE_URL ||
+    "";
+  const trimmed = candidate.trim();
+  if (trimmed.startsWith("postgres://") || trimmed.startsWith("postgresql://")) {
+    return trimmed;
+  }
+  return null;
+}
+
+/**
+ * Load Node's built-in `node:sqlite` via `process.getBuiltinModule` so both
+ * Turbopack (`next dev`) and Webpack (`next build`) resolve it natively at
+ * runtime without static CommonJS external resolution errors.
+ */
+function loadSqlite(): typeof import("node:sqlite") {
+  if (typeof process.getBuiltinModule !== "function") {
+    throw new Error(
+      "process.getBuiltinModule is unavailable; Node.js 22.5+ is required for node:sqlite."
+    );
+  }
+  const sqlite = process.getBuiltinModule("node:sqlite");
+  if (!sqlite) {
+    throw new Error(
+      "Built-in module 'node:sqlite' could not be loaded. Ensure Node.js 22.5+ (or 24+) is active."
+    );
+  }
+  return sqlite;
+}
+
+function isReadOnlyServerlessEnv(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NOW_REGION
   );
-  mkdirSync(path.dirname(dbPath), { recursive: true });
+}
 
+function openSqliteWithFallback(): DatabaseSyncType {
   const { DatabaseSync } = loadSqlite();
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
+  const candidates: string[] = [];
 
-  db.exec(`
+  if (process.env.SQLITE_DB_PATH) {
+    candidates.push(path.resolve(process.cwd(), process.env.SQLITE_DB_PATH));
+  }
+
+  if (isReadOnlyServerlessEnv()) {
+    candidates.push(path.join(os.tmpdir(), "motcentral.db"));
+  } else {
+    candidates.push(path.resolve(process.cwd(), "./data/motcentral.db"));
+    candidates.push(path.join(os.tmpdir(), "motcentral.db"));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const dir = path.dirname(candidate);
+      mkdirSync(dir, { recursive: true });
+      accessSync(dir, constants.W_OK);
+      const db = new DatabaseSync(candidate);
+      try {
+        db.exec("PRAGMA journal_mode = WAL;");
+      } catch {
+        db.exec("PRAGMA journal_mode = DELETE;");
+      }
+      db.exec("PRAGMA foreign_keys = ON;");
+      return db;
+    } catch {
+      // Fall back to next writable path (e.g. /tmp on serverless environments)
+    }
+  }
+
+  const memDb = new DatabaseSync(":memory:");
+  memDb.exec("PRAGMA foreign_keys = ON;");
+  return memDb;
+}
+
+/**
+ * Translates Postgres numbered placeholders (`$1`, `$2`, ...) outside single-quoted
+ * string literals into positional `?` placeholders for SQLite fallback execution.
+ */
+function translatePgToSqlite(
+  sql: string,
+  params: unknown[]
+): { sql: string; params: SQLInputValue[] } {
+  const ordered: SQLInputValue[] = [];
+  let out = "";
+  let inSingleQuote = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!;
+    if (ch === "'") {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        out += "''";
+        i++;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      out += ch;
+      continue;
+    }
+
+    if (!inSingleQuote && ch === "$") {
+      let j = i + 1;
+      while (j < sql.length && sql[j]! >= "0" && sql[j]! <= "9") {
+        j++;
+      }
+      if (j > i + 1) {
+        const paramIndex = Number(sql.slice(i + 1, j)) - 1;
+        const val = params[paramIndex];
+        ordered.push((val === undefined ? null : val) as SQLInputValue);
+        out += "?";
+        i = j - 1;
+        continue;
+      }
+    }
+
+    out += ch;
+  }
+
+  return { sql: out, params: ordered };
+}
+
+function createSqliteClient(rawDb: DatabaseSyncType): AppDatabase {
+  return {
+    dialect: "sqlite",
+    async query<T = Record<string, unknown>>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<T[]> {
+      const translated = translatePgToSqlite(sql, params);
+      const rows = rawDb.prepare(translated.sql).all(...translated.params);
+      return toPlainRows<T>(rows);
+    },
+    async queryOne<T = Record<string, unknown>>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<T | undefined> {
+      const translated = translatePgToSqlite(sql, params);
+      const row = rawDb.prepare(translated.sql).get(...translated.params);
+      return row ? ({ ...(row as Record<string, unknown>) } as T) : undefined;
+    },
+    async execute(sql: string, params: unknown[] = []): Promise<ExecuteResult> {
+      const translated = translatePgToSqlite(sql, params);
+      const upper = translated.sql.trim().toUpperCase();
+      if (
+        upper.startsWith("SELECT") ||
+        upper.startsWith("WITH") ||
+        /\bRETURNING\b/i.test(translated.sql)
+      ) {
+        const rows = toPlainRows<Record<string, unknown>>(
+          rawDb.prepare(translated.sql).all(...translated.params)
+        );
+        return { rowCount: rows.length, rows };
+      }
+      const res = rawDb.prepare(translated.sql).run(...translated.params);
+      return { rowCount: Number(res.changes ?? 0), rows: [] };
+    },
+  };
+}
+
+function createPostgresClient(connectionUrl: string): AppDatabase {
+  const sqlClient = neon(connectionUrl, { fullResults: true });
+
+  return {
+    dialect: "postgres",
+    async query<T = Record<string, unknown>>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<T[]> {
+      const result = await sqlClient.query(sql, params);
+      return toPlainRows<T>(result.rows);
+    },
+    async queryOne<T = Record<string, unknown>>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<T | undefined> {
+      const result = await sqlClient.query(sql, params);
+      const first = result.rows[0];
+      return first ? ({ ...(first as Record<string, unknown>) } as T) : undefined;
+    },
+    async execute(sql: string, params: unknown[] = []): Promise<ExecuteResult> {
+      const result = await sqlClient.query(sql, params);
+      const rows = toPlainRows<Record<string, unknown>>(result.rows);
+      return {
+        rowCount: Number(result.rowCount ?? rows.length ?? 0),
+        rows,
+      };
+    },
+  };
+}
+
+const POSTGRES_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS bookings (
+    id SERIAL PRIMARY KEY,
+    reference_number TEXT NOT NULL UNIQUE,
+    service_type TEXT NOT NULL,
+    service_subtype TEXT NOT NULL,
+    vrm TEXT NOT NULL,
+    vehicle_make TEXT NOT NULL,
+    vehicle_model TEXT NOT NULL,
+    vehicle_year INTEGER NOT NULL,
+    fuel_type TEXT NOT NULL,
+    mileage TEXT NOT NULL DEFAULT '',
+    issue_description TEXT NOT NULL DEFAULT '',
+    additional_notes TEXT NOT NULL DEFAULT '',
+    preferred_date TEXT NOT NULL,
+    preferred_time_window TEXT NOT NULL,
+    availability_mode TEXT NOT NULL DEFAULT 'enquiry_request',
+    customer_name TEXT NOT NULL,
+    customer_email TEXT NOT NULL,
+    customer_phone TEXT NOT NULL,
+    customer_notes TEXT NOT NULL DEFAULT '',
+    privacy_accepted INTEGER NOT NULL DEFAULT 1,
+    marketing_opt_in INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'New Request',
+    internal_notes TEXT NOT NULL DEFAULT '',
+    payload_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bookings_ref ON bookings(reference_number)`,
+  `CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_bookings_hash_created ON bookings(payload_hash, created_at)`,
+  `CREATE TABLE IF NOT EXISTS contact_enquiries (
+    id SERIAL PRIMARY KEY,
+    reference_number TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    vrm TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL,
+    message TEXT NOT NULL,
+    privacy_accepted INTEGER NOT NULL DEFAULT 1,
+    marketing_opt_in INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'New',
+    internal_notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS services (
+    id SERIAL PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    short_description TEXT NOT NULL,
+    full_description TEXT NOT NULL,
+    benefits_json TEXT NOT NULL,
+    included_json TEXT NOT NULL,
+    price_display TEXT NOT NULL,
+    price_pence INTEGER,
+    image_path TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    requires_dvsa INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS faqs (
+    id SERIAL PRIMARY KEY,
+    category TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    official_link_label TEXT,
+    official_link_url TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    published INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS knowledge_entries (
+    id SERIAL PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_url TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS business_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS admin_users (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin',
+    password_hash TEXT NOT NULL,
+    mfa_enabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS admin_sessions (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    ip_hash TEXT NOT NULL,
+    user_agent_summary TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_sessions_token ON admin_sessions(token_hash)`,
+  `CREATE TABLE IF NOT EXISTS security_events (
+    id SERIAL PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    route TEXT NOT NULL,
+    ip_hash TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    correlation_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS chat_audit_logs (
+    id SERIAL PRIMARY KEY,
+    session_hash TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    blocked_injection INTEGER NOT NULL DEFAULT 0,
+    message_length INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+];
+
+function ensureSqliteSchema(rawDb: DatabaseSyncType): void {
+  rawDb.exec(`
     CREATE TABLE IF NOT EXISTS bookings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       reference_number TEXT NOT NULL UNIQUE,
@@ -293,29 +607,39 @@ export function getDb(): DatabaseSyncType {
       created_at TEXT NOT NULL
     );
   `);
-
-  seedInitialData(db);
-  dbInstance = db;
-  return dbInstance;
 }
 
-function seedInitialData(db: DatabaseSyncType): void {
+async function seedInitialData(db: AppDatabase): Promise<void> {
   const now = new Date().toISOString();
 
+  // Single-roundtrip seed status check
+  const counts = await db.queryOne<{
+    s: number | string;
+    f: number | string;
+    k: number | string;
+    b: number | string;
+    a: number | string;
+  }>(
+    `SELECT
+      (SELECT COUNT(*) FROM services) AS s,
+      (SELECT COUNT(*) FROM faqs) AS f,
+      (SELECT COUNT(*) FROM knowledge_entries) AS k,
+      (SELECT COUNT(*) FROM business_settings) AS b,
+      (SELECT COUNT(*) FROM admin_users) AS a`
+  );
+
+  const serviceCount = Number(counts?.s ?? 0);
+  const faqCount = Number(counts?.f ?? 0);
+  const kbCount = Number(counts?.k ?? 0);
+  const cfgCount = Number(counts?.b ?? 0);
+  const adminCount = Number(counts?.a ?? 0);
+
+  if (serviceCount > 0 && faqCount > 0 && kbCount > 0 && cfgCount > 0 && adminCount > 0) {
+    return;
+  }
+
   // 1. Seed default services if empty
-  const serviceCount = (
-    db.prepare("SELECT COUNT(*) as c FROM services").get() as { c: number }
-  ).c;
-
   if (serviceCount === 0) {
-    const insertService = db.prepare(`
-      INSERT INTO services (
-        slug, category, title, short_description, full_description,
-        benefits_json, included_json, price_display, price_pence,
-        image_path, enabled, requires_dvsa, sort_order, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
     const seedServices: Array<{
       slug: string;
       category: "mot" | "servicing" | "repairs";
@@ -350,7 +674,8 @@ function seedInitialData(db: DatabaseSyncType): void {
           "Steering, suspension joints, shock absorbers & exhaust security",
           "Wipers, washers, windscreen vision zone & dashboard warning lamp check",
         ],
-        priceDisplay: "Workshop MOT fee pending confirmation (GOV.UK Class 4 statutory max £54.85)",
+        priceDisplay:
+          "Workshop MOT fee pending confirmation (GOV.UK Class 4 statutory max £54.85)",
         image: "/images/workshop/reception-workshop-interior.jpg",
         requiresDvsa: 1,
         sort: 1,
@@ -648,38 +973,35 @@ function seedInitialData(db: DatabaseSyncType): void {
     ];
 
     for (const s of seedServices) {
-      insertService.run(
-        s.slug,
-        s.category,
-        s.title,
-        s.shortDesc,
-        s.fullDesc,
-        JSON.stringify(s.benefits),
-        JSON.stringify(s.included),
-        s.priceDisplay,
-        null,
-        s.image,
-        1,
-        s.requiresDvsa,
-        s.sort,
-        now
+      await db.execute(
+        `INSERT INTO services (
+          slug, category, title, short_description, full_description,
+          benefits_json, included_json, price_display, price_pence,
+          image_path, enabled, requires_dvsa, sort_order, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        ON CONFLICT (slug) DO NOTHING`,
+        [
+          s.slug,
+          s.category,
+          s.title,
+          s.shortDesc,
+          s.fullDesc,
+          JSON.stringify(s.benefits),
+          JSON.stringify(s.included),
+          s.priceDisplay,
+          null,
+          s.image,
+          1,
+          s.requiresDvsa,
+          s.sort,
+          now,
+        ]
       );
     }
   }
 
   // 2. Seed verified FAQs if empty
-  const faqCount = (
-    db.prepare("SELECT COUNT(*) as c FROM faqs").get() as { c: number }
-  ).c;
-
   if (faqCount === 0) {
-    const insertFaq = db.prepare(`
-      INSERT INTO faqs (
-        category, question, answer, official_link_label, official_link_url,
-        sort_order, published, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-    `);
-
     const seedFaqs: Array<[string, string, string, string | null, string | null]> = [
       [
         "MOT Bookings",
@@ -767,26 +1089,23 @@ function seedInitialData(db: DatabaseSyncType): void {
       ],
     ];
 
-    seedFaqs.forEach((f, idx) => {
-      insertFaq.run(f[0], f[1], f[2], f[3], f[4], idx + 1, now);
-    });
+    for (let idx = 0; idx < seedFaqs.length; idx++) {
+      const f = seedFaqs[idx]!;
+      await db.execute(
+        `INSERT INTO faqs (
+          category, question, answer, official_link_label, official_link_url,
+          sort_order, published, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, 1, $7)`,
+        [f[0], f[1], f[2], f[3], f[4], idx + 1, now]
+      );
+    }
   }
 
   // 3. Seed Knowledge Base for RAG Chatbot if empty
-  const kbCount = (
-    db.prepare("SELECT COUNT(*) as c FROM knowledge_entries").get() as {
-      c: number;
-    }
-  ).c;
-
   if (kbCount === 0) {
-    const insertKb = db.prepare(`
-      INSERT INTO knowledge_entries (
-        title, category, content, source_type, source_url, enabled, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 1, ?)
-    `);
-
-    const seedKb: Array<[string, string, string, "official_govuk" | "business_verified", string | null]> = [
+    const seedKb: Array<
+      [string, string, string, "official_govuk" | "business_verified", string | null]
+    > = [
       [
         "Booking Process & Preferred Appointment Requests",
         "booking",
@@ -839,26 +1158,26 @@ function seedInitialData(db: DatabaseSyncType): void {
     ];
 
     for (const k of seedKb) {
-      insertKb.run(k[0], k[1], k[2], k[3], k[4], now);
+      await db.execute(
+        `INSERT INTO knowledge_entries (
+          title, category, content, source_type, source_url, enabled, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, 1, $6)`,
+        [k[0], k[1], k[2], k[3], k[4], now]
+      );
     }
   }
 
   // 4. Seed default business_settings JSON snapshot if absent
-  const existingCfg = db
-    .prepare("SELECT value_json FROM business_settings WHERE key = 'config'")
-    .get() as { value_json: string } | undefined;
-
-  if (!existingCfg) {
-    db.prepare(
-      "INSERT INTO business_settings (key, value_json, updated_at) VALUES (?, ?, ?)"
-    ).run("config", JSON.stringify(defaultBusinessConfig), now);
+  if (cfgCount === 0) {
+    await db.execute(
+      `INSERT INTO business_settings (key, value_json, updated_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (key) DO NOTHING`,
+      ["config", JSON.stringify(defaultBusinessConfig), now]
+    );
   }
 
   // 5. Bootstrap initial Admin user if table is empty
-  const adminCount = (
-    db.prepare("SELECT COUNT(*) as c FROM admin_users").get() as { c: number }
-  ).c;
-
   if (adminCount === 0) {
     const seedEmail = (
       process.env.ADMIN_SEED_EMAIL || "admin@motcentralrepairs.example"
@@ -866,28 +1185,74 @@ function seedInitialData(db: DatabaseSyncType): void {
     const seedPassword =
       process.env.ADMIN_SEED_PASSWORD || "WorkshopAdmin!2026";
     const hash = hashPassword(seedPassword);
-    db.prepare(
+    await db.execute(
       `INSERT INTO admin_users (email, name, role, password_hash, mfa_enabled, created_at)
-       VALUES (?, ?, 'owner_admin', ?, ?, ?)`
-    ).run(
-      seedEmail,
-      "Workshop Administrator",
-      hash,
-      process.env.ADMIN_MFA_SECRET ? 1 : 0,
-      now
+       VALUES ($1, $2, 'owner_admin', $3, $4, $5)
+       ON CONFLICT (email) DO NOTHING`,
+      [
+        seedEmail,
+        "Workshop Administrator",
+        hash,
+        process.env.ADMIN_MFA_SECRET ? 1 : 0,
+        now,
+      ]
     );
   }
+}
+
+async function initializeDatabase(): Promise<AppDatabase> {
+  const pgUrl = getPostgresConnectionUrl();
+  if (pgUrl) {
+    const pgClient = createPostgresClient(pgUrl);
+    try {
+      await seedInitialData(pgClient);
+      return pgClient;
+    } catch {
+      // Tables may not exist yet on a fresh branch — create schema then seed
+      const sqlClient = neon(pgUrl, { fullResults: true });
+      await sqlClient.transaction((tx) =>
+        POSTGRES_SCHEMA_STATEMENTS.map((stmt) => tx.query(stmt))
+      );
+      await seedInitialData(pgClient);
+      return pgClient;
+    }
+  }
+
+  const rawDb = openSqliteWithFallback();
+  ensureSqliteSchema(rawDb);
+  const sqliteClient = createSqliteClient(rawDb);
+  await seedInitialData(sqliteClient);
+  return sqliteClient;
+}
+
+export async function getDb(): Promise<AppDatabase> {
+  if (!dbClientPromise) {
+    dbClientPromise = initializeDatabase().catch((err) => {
+      dbClientPromise = null;
+      throw err;
+    });
+  }
+  return dbClientPromise;
 }
 
 export function toPlainRows<T>(rows: unknown[]): T[] {
   return rows.map((row) => ({ ...(row as Record<string, unknown>) }) as T);
 }
 
-export function getBusinessConfig(): BusinessConfig {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT value_json FROM business_settings WHERE key = 'config'")
-    .get() as { value_json: string } | undefined;
+export async function getBusinessConfig(): Promise<BusinessConfig> {
+  if (cachedConfig && Date.now() - cachedConfigAt < CONFIG_CACHE_TTL_MS) {
+    return cachedConfig;
+  }
+
+  let row: { value_json: string } | undefined;
+  try {
+    const db = await getDb();
+    row = await db.queryOne<{ value_json: string }>(
+      "SELECT value_json FROM business_settings WHERE key = 'config'"
+    );
+  } catch {
+    row = undefined;
+  }
 
   let merged = structuredClone(defaultBusinessConfig);
   if (row) {
@@ -896,6 +1261,8 @@ export function getBusinessConfig(): BusinessConfig {
       merged = {
         ...merged,
         ...parsed,
+        // Always derive siteUrl dynamically from runtime env unless stored explicitly for custom domain
+        siteUrl: defaultBusinessConfig.siteUrl,
         legalEntity: { ...merged.legalEntity, ...parsed.legalEntity },
         contact: { ...merged.contact, ...parsed.contact },
         openingHours: { ...merged.openingHours, ...parsed.openingHours },
@@ -923,40 +1290,47 @@ export function getBusinessConfig(): BusinessConfig {
       // Fallback safely to defaultBusinessConfig
     }
   }
+
+  cachedConfig = merged;
+  cachedConfigAt = Date.now();
   return merged;
 }
 
-export function saveBusinessConfig(updated: BusinessConfig): void {
-  const db = getDb();
-  db.prepare(
+export async function saveBusinessConfig(updated: BusinessConfig): Promise<void> {
+  const db = await getDb();
+  await db.execute(
     `INSERT INTO business_settings (key, value_json, updated_at)
-     VALUES ('config', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-  ).run(JSON.stringify(updated), new Date().toISOString());
+     VALUES ('config', $1, $2)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    [JSON.stringify(updated), new Date().toISOString()]
+  );
+  cachedConfig = updated;
+  cachedConfigAt = Date.now();
 }
 
-export function logSecurityEvent(params: {
+export async function logSecurityEvent(params: {
   eventType: string;
   severity: "info" | "warn" | "high";
   route: string;
   ipHash: string;
   summary: string;
   correlationId: string;
-}): void {
+}): Promise<void> {
   try {
-    const db = getDb();
-    db.prepare(
+    const db = await getDb();
+    await db.execute(
       `INSERT INTO security_events (
         event_type, severity, route, ip_hash, summary, correlation_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      params.eventType,
-      params.severity,
-      params.route,
-      params.ipHash,
-      params.summary.slice(0, 240),
-      params.correlationId,
-      new Date().toISOString()
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        params.eventType,
+        params.severity,
+        params.route,
+        params.ipHash,
+        params.summary.slice(0, 240),
+        params.correlationId,
+        new Date().toISOString(),
+      ]
     );
   } catch {
     // Logging must never crash a request path

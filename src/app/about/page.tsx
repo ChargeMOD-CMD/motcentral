@@ -13,8 +13,8 @@ export const metadata: Metadata = {
     "Learn about MOT Central & Repairs—our workshop approach, customer-first philosophy, and commitment to transparent UK vehicle care.",
 };
 
-export default function AboutPage() {
-  const config = getBusinessConfig();
+export default async function AboutPage() {
+  const config = await getBusinessConfig();
 
   return (
     <div className="bg-white">

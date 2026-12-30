@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getDb, toPlainRows, type FaqRecord } from "@/lib/db";
+import { getDb, type FaqRecord } from "@/lib/db";
 import { OFFICIAL_GUIDANCE_NOTE } from "@/data/motGuidance";
 import { SubpageHero } from "@/components/hero/SubpageHero";
 import { FaqSearchClient } from "@/components/faq/FaqSearchClient";
@@ -14,9 +14,9 @@ export const metadata: Metadata = {
     "Searchable FAQs covering UK MOT bookings, expiry rules, first MOT timing, retests, failed MOTs, servicing packages, repairs, payments, and workshop contact.",
 };
 
-export default function FaqPage() {
-  const db = getDb();
-  const faqs = toPlainRows<
+export default async function FaqPage() {
+  const db = await getDb();
+  const faqs = await db.query<
     Pick<
       FaqRecord,
       | "id"
@@ -27,11 +27,7 @@ export default function FaqPage() {
       | "official_link_url"
     >
   >(
-    db
-      .prepare(
-        "SELECT id, category, question, answer, official_link_label, official_link_url FROM faqs WHERE published = 1 ORDER BY sort_order ASC, id ASC"
-      )
-      .all()
+    "SELECT id, category, question, answer, official_link_label, official_link_url FROM faqs WHERE published = 1 ORDER BY sort_order ASC, id ASC"
   );
 
   const faqJsonLd = {

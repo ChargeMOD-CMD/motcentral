@@ -8,7 +8,7 @@ export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const admin = getAdminFromRequest(req);
+  const admin = await getAdminFromRequest(req);
   if (!admin) {
     return safeApiError("Authentication required.", 401);
   }
@@ -34,26 +34,33 @@ export async function PATCH(
     return safeApiError("Invalid enquiry update values.", 400);
   }
 
-  const db = getDb();
-  const result = db
-    .prepare(
-      `UPDATE contact_enquiries
-       SET status = ?, internal_notes = COALESCE(?, internal_notes), updated_at = ?
-       WHERE id = ?`
-    )
-    .run(
-      parsed.data.status,
-      parsed.data.internalNotes ?? null,
-      new Date().toISOString(),
-      contactId
-    );
+  const db = await getDb();
+  const existing = await db.queryOne<{ internal_notes: string }>(
+    "SELECT internal_notes FROM contact_enquiries WHERE id = $1",
+    [contactId]
+  );
 
-  if (result.changes === 0) {
+  if (!existing) {
     return safeApiError("Enquiry not found.", 404);
   }
 
-  const updated = db
-    .prepare("SELECT * FROM contact_enquiries WHERE id = ?")
-    .get(contactId);
-  return NextResponse.json({ contact: updated });
+  const nextNotes = parsed.data.internalNotes ?? existing.internal_notes;
+  const result = await db.execute(
+    `UPDATE contact_enquiries
+     SET status = $1, internal_notes = $2, updated_at = $3
+     WHERE id = $4
+     RETURNING *`,
+    [
+      parsed.data.status,
+      nextNotes,
+      new Date().toISOString(),
+      contactId,
+    ]
+  );
+
+  if (result.rowCount === 0) {
+    return safeApiError("Enquiry not found.", 404);
+  }
+
+  return NextResponse.json({ contact: result.rows[0] });
 }

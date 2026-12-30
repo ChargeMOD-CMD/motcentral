@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Info, Wrench } from "lucide-react";
-import { getBusinessConfig, getDb, toPlainRows, type ServiceRecord } from "@/lib/db";
+import { getBusinessConfig, getDb, type ServiceRecord } from "@/lib/db";
 import { SubpageHero } from "@/components/hero/SubpageHero";
 
 export const dynamic = "force-dynamic";
@@ -13,16 +13,14 @@ export const metadata: Metadata = {
     "Scheduled vehicle servicing options from MOT Central & Repairs—Interim, Full, Major, Manufacturer-Specific, and EV/Hybrid servicing requests.",
 };
 
-export default function ServicingPage() {
-  const db = getDb();
-  const config = getBusinessConfig();
-  const servicingList = toPlainRows<ServiceRecord>(
-    db
-      .prepare(
-        "SELECT * FROM services WHERE category = 'servicing' AND enabled = 1 ORDER BY sort_order ASC"
-      )
-      .all()
-  );
+export default async function ServicingPage() {
+  const db = await getDb();
+  const [config, servicingList] = await Promise.all([
+    getBusinessConfig(),
+    db.query<ServiceRecord>(
+      "SELECT * FROM services WHERE category = 'servicing' AND enabled = 1 ORDER BY sort_order ASC"
+    ),
+  ]);
 
   return (
     <div className="bg-white">

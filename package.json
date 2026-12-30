@@ -2,17 +2,21 @@
   "name": "motcentral",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build --webpack",
     "start": "next start",
     "lint": "tsc --noEmit",
-    "verify": "tsx scripts/verify-app.ts"
+    "verify": "tsx --env-file-if-exists=.env.local scripts/verify-app.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",
     "@fontsource-variable/jetbrains-mono": "^6.0.1",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.1",
+    "@neondatabase/serverless": "^1.2.2",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "framer-motion": "^12.12.1",

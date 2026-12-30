@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import React, { Suspense } from "react";
-import { getDb, toPlainRows, type ServiceRecord } from "@/lib/db";
+import { getDb, type ServiceRecord } from "@/lib/db";
 import { SubpageHero } from "@/components/hero/SubpageHero";
 import { BookingWizardClient } from "@/components/booking/BookingWizardClient";
 
@@ -12,12 +12,10 @@ export const metadata: Metadata = {
     "Submit a 7-step MOT enquiry, car servicing or vehicle repair appointment request online with MOT Central & Repairs.",
 };
 
-export default function BookPage() {
-  const db = getDb();
-  const services = toPlainRows<ServiceRecord>(
-    db
-      .prepare("SELECT * FROM services WHERE enabled = 1 ORDER BY sort_order ASC")
-      .all()
+export default async function BookPage() {
+  const db = await getDb();
+  const services = await db.query<ServiceRecord>(
+    "SELECT * FROM services WHERE enabled = 1 ORDER BY sort_order ASC"
   );
 
   return (
